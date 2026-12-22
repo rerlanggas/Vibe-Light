@@ -6,15 +6,15 @@
 
 > Internal project/target name remains `TrafficLight`; only the user-facing display name is "Vibe Light".
 
-A lightweight macOS menu-bar app that shows your [Claude Code](https://claude.ai/code) session status as a traffic light — red, orange, or green — so you can glance at your screen and know what the agent is up to without switching windows.
+A lightweight macOS menu-bar app that shows your [Claude Code](https://claude.ai/code) or Antigravity session status as a traffic light — red, orange, or green — so you can glance at your screen and know what the agent is up to without switching windows.
 
 ## How it works
 
-Claude Code fires shell hooks at key lifecycle events (tool calls, stop, errors). `Scripts/traffic-light-hook.sh` receives those events and writes a small JSON file to `~/.claude/traffic-light/status.json`. TrafficLight watches that file with a `kqueue`-backed `DispatchSource` and updates its UI instantly.
+Claude Code or Antigravity fires shell hooks at key lifecycle events (tool calls, stop, prompts). `Scripts/traffic-light-hook.sh` receives those events (supporting both Claude Code's `snake_case` and Antigravity's `camelCase` JSON payloads) and writes a small JSON file to `~/.claude/traffic-light/status.json`. TrafficLight watches that file with a `kqueue`-backed `DispatchSource` and updates its UI instantly.
 
 | State | Color | Meaning |
 |-------|-------|---------|
-| `red` | 🔴 | Claude is actively working |
+| `red` | 🔴 | Agent is actively working |
 | `orange` | 🟠 | Needs your attention |
 | `green` | 🟢 | Ready / idle |
 
@@ -31,7 +31,7 @@ If no update arrives for **2 minutes**, the app automatically resets to green so
 ## Requirements
 
 - macOS 14 Sonoma or later
-- Claude Code CLI
+- Claude Code CLI and/or Antigravity
 
 ## Installation
 
@@ -80,6 +80,8 @@ chmod +x ~/.claude/traffic-light-hook.sh
 >
 > ```bash
 > #!/bin/bash
+> IS_ANTIGRAVITY=0
+> EVENT=""
 > {
 >   STATE="$1"
 >   STATUS_DIR="$HOME/.claude/traffic-light"
@@ -87,6 +89,15 @@ chmod +x ~/.claude/traffic-light-hook.sh
 >   PAYLOAD="$(cat -)"
 >   SESSION_ID=$(printf '%s' "$PAYLOAD" | grep -o '"session_id"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
 >   EVENT=$(printf '%s' "$PAYLOAD" | grep -o '"hook_event_name"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
+>   if [ -z "$SESSION_ID" ] && [ -z "$EVENT" ]; then
+>     AG_SESSION_ID=$(printf '%s' "$PAYLOAD" | grep -o '"conversationId"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
+>     AG_EVENT=$(printf '%s' "$PAYLOAD" | grep -o '"hookEventName"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
+>     if [ -n "$AG_SESSION_ID" ] || [ -n "$AG_EVENT" ]; then
+>       IS_ANTIGRAVITY=1
+>       SESSION_ID="$AG_SESSION_ID"
+>       EVENT="$AG_EVENT"
+>     fi
+>   fi
 >   [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
 >   [ -z "$EVENT" ] && EVENT="unknown"
 >   TS=$(date +%s)
@@ -95,6 +106,13 @@ chmod +x ~/.claude/traffic-light-hook.sh
 > EOF
 >   mv -f "$STATUS_DIR/status.json.tmp" "$STATUS_DIR/status.json"
 > } 2>/dev/null
+> if [ "$IS_ANTIGRAVITY" -eq 1 ]; then
+>   if [ "$EVENT" = "Stop" ]; then
+>     printf '{"decision":"stop"}\n'
+>   else
+>     printf '{}\n'
+>   fi
+> fi
 > exit 0
 > ```
 >
@@ -157,6 +175,62 @@ chmod +x ~/.claude/traffic-light-hook.sh
 
 > **Tip:** If you already have a `hooks` key, merge the arrays rather than replacing them.
 
+## Antigravity hook setup
+
+The same `Scripts/traffic-light-hook.sh` script works with Antigravity. It automatically detects Antigravity's `camelCase` stdin payload (`conversationId`, `hookEventName`), writes to `~/.claude/traffic-light/status.json`, and returns valid JSON on stdout (`{"decision":"stop"}` for `Stop`, `{}` for other events).
+
+1. Ensure the hook script is installed at `~/.claude/traffic-light-hook.sh` (step 1 of Claude Code setup above):
+
+```bash
+cp Scripts/traffic-light-hook.sh ~/.claude/traffic-light-hook.sh
+chmod +x ~/.claude/traffic-light-hook.sh
+```
+
+2. Open (or create) `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (per-project) and add:
+
+```json
+{
+  "traffic-light": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.claude/traffic-light-hook.sh red"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/traffic-light-hook.sh red"
+          }
+        ]
+      },
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/traffic-light-hook.sh orange"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "~/.claude/traffic-light-hook.sh green"
+      }
+    ]
+  }
+}
+```
+
+3. Launch TrafficLight. The menu-bar dot will turn red while Antigravity is working, orange when it asks a question, and green when it stops.
+
+> **Tip:** If you already have hooks in `hooks.json`, add `"traffic-light"` as a sibling top-level key rather than replacing existing entries.
+
 ## Project structure
 
 ```
@@ -176,7 +250,7 @@ TrafficLight/
 └── TrafficLightApp.swift        # @main entry point
 
 Scripts/
-├── traffic-light-hook.sh        # writes status.json; called by Claude Code hooks
+├── traffic-light-hook.sh        # writes status.json; called by Claude Code & Antigravity hooks
 ├── generate_icon.swift          # Swift script to regenerate icon PNG assets
 └── AppIcon.iconset/             # source iconset used to produce AppIcon.icns
 
