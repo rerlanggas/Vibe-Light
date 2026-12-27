@@ -13,7 +13,7 @@ final class StatusWatcher: ObservableObject {
     @Published private(set) var state: TrafficState = .green
     @Published private(set) var lastEventDescription: String = "Idle"
 
-    private static let staleAfterSeconds: TimeInterval = 120
+    private static let staleAfterSeconds: TimeInterval = 900
     private static let staleCheckInterval: TimeInterval = 20
     private static let debounceInterval: TimeInterval = 0.2
 

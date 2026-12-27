@@ -18,7 +18,7 @@ Claude Code or Antigravity fires shell hooks at key lifecycle events (tool calls
 | `orange` | 🟠 | Needs your attention |
 | `green` | 🟢 | Ready / idle |
 
-If no update arrives for **2 minutes**, the app automatically resets to green so the indicator never gets stuck.
+If no update arrives for **15 minutes**, the app automatically resets to green so the indicator never gets stuck.
 
 ## Features
 
@@ -85,7 +85,9 @@ chmod +x ~/.claude/traffic-light-hook.sh
 > {
 >   STATE="$1"
 >   STATUS_DIR="$HOME/.claude/traffic-light"
->   mkdir -p "$STATUS_DIR"
+>   SESSIONS_DIR="$STATUS_DIR/sessions"
+>   STALE_SECONDS=900
+>   mkdir -p "$SESSIONS_DIR"
 >   PAYLOAD="$(cat -)"
 >   SESSION_ID=$(printf '%s' "$PAYLOAD" | grep -o '"session_id"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
 >   EVENT=$(printf '%s' "$PAYLOAD" | grep -o '"hook_event_name"[^,}]*' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')
@@ -98,11 +100,46 @@ chmod +x ~/.claude/traffic-light-hook.sh
 >       EVENT="$AG_EVENT"
 >     fi
 >   fi
+>   if [ "$IS_ANTIGRAVITY" -eq 1 ] && [ "$EVENT" = "Stop" ] && [ "$STATE" = "green" ]; then
+>     if printf '%s' "$PAYLOAD" | grep -q '"fullyIdle"[[:space:]]*:[[:space:]]*false'; then
+>       STATE="red"
+>     elif ! printf '%s' "$PAYLOAD" | grep -q '"fullyIdle"[[:space:]]*:[[:space:]]*true' \
+>       && printf '%s' "$PAYLOAD" | grep -q '"terminationReason"[[:space:]]*:[[:space:]]*"NO_TOOL_CALL"'; then
+>       STATE="red"
+>     fi
+>   fi
 >   [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
 >   [ -z "$EVENT" ] && EVENT="unknown"
+>   SAFE_SID=$(printf '%s' "$SESSION_ID" | tr -cd 'A-Za-z0-9._-')
+>   [ -z "$SAFE_SID" ] && SAFE_SID="unknown"
 >   TS=$(date +%s)
+>   if [ "$STATE" = "green" ]; then
+>     rm -f "$SESSIONS_DIR/$SAFE_SID"
+>   else
+>     printf '%s %s %s %s\n' "$STATE" "$TS" "$EVENT" "$SESSION_ID" > "$SESSIONS_DIR/$SAFE_SID"
+>   fi
+>   AGG_STATE="green"
+>   AGG_EVENT="$EVENT"
+>   AGG_SID="$SESSION_ID"
+>   for sf in "$SESSIONS_DIR"/*; do
+>     [ -f "$sf" ] || continue
+>     read -r s_state s_ts s_event s_sid < "$sf"
+>     if [ -z "$s_ts" ] || [ $((TS - s_ts)) -gt "$STALE_SECONDS" ]; then
+>       rm -f "$sf"
+>       continue
+>     fi
+>     if [ "$s_state" = "orange" ]; then
+>       AGG_STATE="orange"
+>       AGG_EVENT="$s_event"
+>       AGG_SID="$s_sid"
+>     elif [ "$s_state" = "red" ] && [ "$AGG_STATE" != "orange" ]; then
+>       AGG_STATE="red"
+>       AGG_EVENT="$s_event"
+>       AGG_SID="$s_sid"
+>     fi
+>   done
 >   cat > "$STATUS_DIR/status.json.tmp" <<EOF
-> {"state":"$STATE","event":"$EVENT","session_id":"$SESSION_ID","ts":$TS}
+> {"state":"$AGG_STATE","event":"$AGG_EVENT","session_id":"$AGG_SID","ts":$TS}
 > EOF
 >   mv -f "$STATUS_DIR/status.json.tmp" "$STATUS_DIR/status.json"
 > } 2>/dev/null
@@ -215,6 +252,23 @@ chmod +x ~/.claude/traffic-light-hook.sh
             "command": "~/.claude/traffic-light-hook.sh orange"
           }
         ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/traffic-light-hook.sh red"
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "~/.claude/traffic-light-hook.sh red"
       }
     ],
     "Stop": [
